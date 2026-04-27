@@ -1970,6 +1970,19 @@ def test_automatic_options_separate_route(app, client):
     assert sorted(rv.allow) == ["GET", "HEAD", "OPTIONS", "POST"]
 
 
+def test_automatic_options_on_parameterized_route(app, client):
+    """Automatic OPTIONS works on routes with URL parameters."""
+
+    @app.route("/items/<int:item_id>", methods=["GET", "PUT", "DELETE"])
+    def item_view(item_id):
+        return f"item {item_id}"
+
+    rv = client.open("/items/42", method="OPTIONS")
+    assert rv.status_code == 200
+    assert sorted(rv.allow) == ["DELETE", "GET", "HEAD", "OPTIONS", "PUT"]
+    assert rv.data == b""
+
+
 def test_automatic_options_not_created_when_disabled_by_attr(app):
     """No separate OPTIONS route is created when the view disables it."""
 
