@@ -498,6 +498,21 @@ class TestRoutes:
         output = invoke(["routes", "--all-methods"]).output
         assert "GET, HEAD, OPTIONS, POST" in output
 
+    def test_automatic_options_endpoint_hidden(self, invoke):
+        output = invoke(["routes"]).output
+        assert "_automatic_options" not in output
+
+    def test_routes_show_options_for_auto_options_routes(self, invoke):
+        output = invoke(["routes", "--all-methods"]).output
+        assert "OPTIONS" in output
+
+    def test_routes_does_not_mutate_rule_methods(self, app, invoke):
+        invoke(["routes"])
+        for rule in app.url_map.iter_rules():
+            if rule.endpoint == "_automatic_options":
+                continue
+            assert "OPTIONS" not in (rule.methods or set())
+
     def test_no_routes(self, runner):
         app = Flask(__name__, static_folder=None)
         cli = FlaskGroup(create_app=lambda: app)

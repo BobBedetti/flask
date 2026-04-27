@@ -1946,3 +1946,207 @@ def test_app_freed_on_zero_refcount():
         assert weak() is None
     finally:
         gc.enable()
+
+
+def test_automatic_options_endpoint_registered(app):
+    """The _automatic_options endpoint is registered in view_functions."""
+    assert "_automatic_options" in app.view_functions
+
+
+def test_automatic_options_separate_route(app, client):
+    """Automatic OPTIONS is handled by a separate route, not dispatch_request."""
+
+    @app.route("/test", methods=["GET", "POST"])
+    def test_view():
+        return "ok"
+
+    rules = list(app.url_map.iter_rules())
+    options_rules = [r for r in rules if r.endpoint == "_automatic_options"]
+    assert any(r.rule == "/test" for r in options_rules)
+    assert all(r.methods == {"OPTIONS"} for r in options_rules)
+
+    rv = client.open("/test", method="OPTIONS")
+    assert rv.status_code == 200
+    assert sorted(rv.allow) == ["GET", "HEAD", "OPTIONS", "POST"]
+
+
+def test_automatic_options_on_parameterized_route(app, client):
+    """Automatic OPTIONS works on routes with URL parameters."""
+
+    @app.route("/items/<int:item_id>", methods=["GET", "PUT", "DELETE"])
+    def item_view(item_id):
+        return f"item {item_id}"
+
+    rv = client.open("/items/42", method="OPTIONS")
+    assert rv.status_code == 200
+    assert sorted(rv.allow) == ["DELETE", "GET", "HEAD", "OPTIONS", "PUT"]
+    assert rv.data == b""
+
+
+def test_automatic_options_not_created_when_disabled_by_attr(app):
+    """No separate OPTIONS route is created when the view disables it."""
+
+    def index():
+        return "Hello"
+
+    index.provide_automatic_options = False
+    app.add_url_rule("/disabled", view_func=index, endpoint="disabled")
+
+    rules = list(app.url_map.iter_rules())
+    options_for_disabled = [
+        r for r in rules if r.endpoint == "_automatic_options" and r.rule == "/disabled"
+    ]
+    assert options_for_disabled == []
+
+
+def test_automatic_options_not_created_when_disabled_by_config(app):
+    """No separate OPTIONS route is created when config disables it."""
+    app.config["PROVIDE_AUTOMATIC_OPTIONS"] = False
+
+    @app.route("/no-auto")
+    def no_auto():
+        return "ok"
+
+    rules = list(app.url_map.iter_rules())
+    options_for_route = [
+        r for r in rules if r.endpoint == "_automatic_options" and r.rule == "/no-auto"
+    ]
+    assert options_for_route == []
+
+
+def test_automatic_options_not_created_when_explicit_options(app, client):
+    """No separate OPTIONS route when the view explicitly handles OPTIONS."""
+
+    @app.route("/explicit", methods=["GET", "OPTIONS"])
+    def explicit():
+        return "custom options"
+
+    rules = list(app.url_map.iter_rules())
+    options_for_explicit = [
+        r for r in rules if r.endpoint == "_automatic_options" and r.rule == "/explicit"
+    ]
+    assert options_for_explicit == []
+
+    rv = client.open("/explicit", method="OPTIONS")
+    assert rv.data == b"custom options"
+
+
+def test_automatic_options_with_multiple_routes(app, client):
+    """Separate OPTIONS routes are created for each route with auto options."""
+
+    @app.route("/a")
+    def view_a():
+        return "a"
+
+    @app.route("/b", methods=["GET", "POST"])
+    def view_b():
+        return "b"
+
+    rules = list(app.url_map.iter_rules())
+    auto_options_rules = [r for r in rules if r.endpoint == "_automatic_options"]
+    auto_options_paths = {r.rule for r in auto_options_rules}
+    assert "/a" in auto_options_paths
+    assert "/b" in auto_options_paths
+
+    rv_a = client.open("/a", method="OPTIONS")
+    assert rv_a.status_code == 200
+    assert sorted(rv_a.allow) == ["GET", "HEAD", "OPTIONS"]
+
+    rv_b = client.open("/b", method="OPTIONS")
+    assert rv_b.status_code == 200
+    assert sorted(rv_b.allow) == ["GET", "HEAD", "OPTIONS", "POST"]
+
+
+def test_automatic_options_response_is_empty(app, client):
+    """The automatic OPTIONS response has an empty body."""
+
+    @app.route("/empty-check", methods=["GET", "POST", "DELETE"])
+    def view():
+        return "data"
+
+    rv = client.open("/empty-check", method="OPTIONS")
+    assert rv.status_code == 200
+    assert rv.data == b""
+    assert "DELETE" in rv.allow
+    assert "GET" in rv.allow
+    assert "POST" in rv.allow
+
+
+def test_automatic_options_with_blueprint(app, client):
+    """Automatic OPTIONS works for routes registered via blueprints."""
+    bp = flask.Blueprint("bp", __name__)
+
+    @bp.route("/bp-route", methods=["GET", "POST"])
+    def bp_view():
+        return "blueprint"
+
+    app.register_blueprint(bp)
+
+    rv = client.open("/bp-route", method="OPTIONS")
+    assert rv.status_code == 200
+    assert sorted(rv.allow) == ["GET", "HEAD", "OPTIONS", "POST"]
+    assert rv.data == b""
+
+
+def test_automatic_options_with_blueprint_url_prefix(app, client):
+    """Automatic OPTIONS works for blueprint routes with url_prefix."""
+    bp = flask.Blueprint("prefixed", __name__, url_prefix="/api")
+
+    @bp.route("/items", methods=["GET", "POST", "DELETE"])
+    def items():
+        return "items"
+
+    app.register_blueprint(bp)
+
+    rv = client.open("/api/items", method="OPTIONS")
+    assert rv.status_code == 200
+    assert sorted(rv.allow) == ["DELETE", "GET", "HEAD", "OPTIONS", "POST"]
+
+
+def test_automatic_options_config_override_with_attr(app, client):
+    """View attribute overrides config to enable automatic OPTIONS."""
+    app.config["PROVIDE_AUTOMATIC_OPTIONS"] = False
+
+    def enabled_view():
+        return "enabled"
+
+    enabled_view.provide_automatic_options = True
+    app.add_url_rule("/override", view_func=enabled_view, endpoint="override")
+
+    def disabled_view():
+        return "disabled"
+
+    app.add_url_rule("/default", view_func=disabled_view, endpoint="default")
+
+    rv = client.open("/override", method="OPTIONS")
+    assert rv.status_code == 200
+    assert sorted(rv.allow) == ["GET", "HEAD", "OPTIONS"]
+
+    rv = client.open("/default", method="OPTIONS")
+    assert rv.status_code == 405
+
+
+def test_automatic_options_duplicate_rule_silent_fail(app):
+    """Adding a duplicate automatic OPTIONS route does not raise."""
+    app.add_url_rule("/dup", endpoint="dup1", view_func=lambda: "a")
+    app.add_url_rule("/dup", endpoint="dup2", view_func=lambda: "b")
+
+    rules = list(app.url_map.iter_rules())
+    auto_options_for_dup = [
+        r for r in rules if r.endpoint == "_automatic_options" and r.rule == "/dup"
+    ]
+    assert len(auto_options_for_dup) >= 1
+
+
+def test_static_view_module_function(tmp_path):
+    """Static files are served via the module-level _static_view function."""
+    static_dir = tmp_path / "static"
+    static_dir.mkdir()
+    (static_dir / "test.txt").write_text("static content")
+
+    app = flask.Flask(__name__, static_folder=str(static_dir))
+    client = app.test_client()
+    rv = client.get("/static/test.txt")
+    assert rv.status_code == 200
+    assert rv.data == b"static content"
+    rv.close()

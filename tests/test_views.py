@@ -270,3 +270,72 @@ def test_init_once(app, client):
     app.add_url_rule("/", view_func=CountInit.as_view("index"))
     assert client.get("/").data == b"1"
     assert client.get("/").data == b"1"
+
+
+def test_view_automatic_options_separate_route(app, client):
+    """Class-based views create a separate OPTIONS route."""
+
+    class Index(flask.views.MethodView):
+        def get(self):
+            return "GET"
+
+        def post(self):
+            return "POST"
+
+    app.add_url_rule("/", view_func=Index.as_view("index"))
+
+    rules = list(app.url_map.iter_rules())
+    auto_options = [
+        r for r in rules if r.endpoint == "_automatic_options" and r.rule == "/"
+    ]
+    assert len(auto_options) == 1
+    assert auto_options[0].methods == {"OPTIONS"}
+
+    rv = client.open("/", method="OPTIONS")
+    assert rv.status_code == 200
+    meths = parse_set_header(rv.headers["Allow"])
+    assert sorted(meths) == ["GET", "HEAD", "OPTIONS", "POST"]
+    assert rv.data == b""
+
+
+def test_view_automatic_options_not_created_when_disabled(app, client):
+    """No separate OPTIONS route when View class disables automatic options."""
+
+    class Index(flask.views.View):
+        provide_automatic_options = False
+
+        def dispatch_request(self):
+            return "Hello"
+
+    app.add_url_rule("/", view_func=Index.as_view("index"))
+
+    rules = list(app.url_map.iter_rules())
+    auto_options = [
+        r for r in rules if r.endpoint == "_automatic_options" and r.rule == "/"
+    ]
+    assert auto_options == []
+
+    rv = client.options("/")
+    assert rv.status_code == 405
+
+
+def test_method_view_with_explicit_options(app, client):
+    """MethodView with an explicit options method does not create auto route."""
+
+    class Index(flask.views.MethodView):
+        def get(self):
+            return "GET"
+
+        def options(self):
+            return "", {"X-Custom": "yes"}
+
+    app.add_url_rule("/", view_func=Index.as_view("index"))
+
+    rules = list(app.url_map.iter_rules())
+    auto_options = [
+        r for r in rules if r.endpoint == "_automatic_options" and r.rule == "/"
+    ]
+    assert auto_options == []
+
+    rv = client.options("/")
+    assert rv.headers["X-Custom"] == "yes"

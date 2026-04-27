@@ -1600,6 +1600,6 @@ def _static_view(filename: str) -> Response:
     return app_ctx.app.send_static_file(filename)
 
 
-def _options_view() -> Response:
+def _options_view(**kwargs: t.Any) -> Response:
     ctx = app_ctx._get_current_object()
     return ctx.app.make_default_options_response(ctx)
